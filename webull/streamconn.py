@@ -20,6 +20,11 @@ class StreamConn :
         self.total_volume={}
         self.client_order_upd = None
         self.client_streaming_quotes = None
+        # Aug 2026 idle-reaper heartbeat state — see _start_heartbeat()
+        self._say_hello = None
+        self._hb_stop = threading.Event()
+        self._hb_thread = None
+        self.heartbeat_interval_sec = 25
 
     """
     ====Order status from platpush====
@@ -147,6 +152,39 @@ class StreamConn :
         return on_connect, on_subscribe, on_price_message, on_order_message, on_unsubscribe, on_disconnect, on_log
 
 
+    # ── Application-level heartbeat (Aug 2026) ──────────────────────────
+    # Webull's MQTT gateway (server-side change ramped 2026-08-11 → 08-17)
+    # enforces a fixed ~60s idle reaper that ONLY application-level packets
+    # reset. MQTT PINGREQ is ignored: a silent session is kicked (rc=7) at
+    # ~61s regardless of keepalive (measured: keepalive=10 → kick at 61.0s,
+    # keepalive=300 with zero PINGREQs sent → kick at 61.2s), and inbound
+    # PUBLISH traffic doesn't count either — production sessions died
+    # mid-tick-stream every ~62s for three straight days (2026-08-17..19).
+    # Re-sending the say_hello SUBSCRIBE every 25s keeps a session alive
+    # indefinitely (130s watch: 0 kicks vs 2 without). 25s gives two sends
+    # per 60s window, so one lost packet cannot kill the session.
+    def _start_heartbeat(self):
+        if self._hb_thread is not None and self._hb_thread.is_alive():
+            return
+        self._hb_stop.clear()
+
+        def _beat():
+            while not self._hb_stop.wait(self.heartbeat_interval_sec):
+                for client in (self.client_streaming_quotes, self.client_order_upd):
+                    if client is None or self._say_hello is None:
+                        continue
+                    try:
+                        client.subscribe(self._say_hello)
+                    except Exception as exc:
+                        logger.debug("MQTT heartbeat subscribe failed: %s", exc)
+
+        self._hb_thread = threading.Thread(
+            target=_beat, name="mqtt-heartbeat", daemon=True)
+        self._hb_thread.start()
+
+    def stop_heartbeat(self):
+        self._hb_stop.set()
+
     def connect(self, did, access_token=None) :
             if access_token is None:
                 say_hello = {"header":
@@ -169,6 +207,7 @@ class StreamConn :
 
             #Has to be done this way to have them live in a class and not require self as the first parameter
             #in the callback functions
+            self._say_hello = json.dumps(say_hello)
             on_connect, on_subscribe, on_price_message, on_order_message, on_unsubscribe, on_disconnect, on_log = self._setup_callbacks()
 
             if not access_token is None:
@@ -210,6 +249,7 @@ class StreamConn :
             #time.sleep(5)
             self.client_streaming_quotes.loop()
             #print('sub ticker')
+            self._start_heartbeat()
 
 
     def run_blocking_loop(self):
@@ -275,6 +315,7 @@ class StreamConn :
                               "osType": "windows"}
                          }
 
+        self._say_hello = json.dumps(say_hello)
         on_connect, on_subscribe, on_price_message, on_order_message, on_unsubscribe, on_disconnect, on_log = self._setup_callbacks()
 
         if access_token is not None:
@@ -303,9 +344,11 @@ class StreamConn :
         self.client_streaming_quotes.loop_start()
         time.sleep(0.5)  # brief pause for CONNACK
         self.client_streaming_quotes.subscribe(json.dumps(say_hello))
+        self._start_heartbeat()
 
     def disconnect(self):
         """Cleanly stop both MQTT clients."""
+        self.stop_heartbeat()
         for client in (self.client_streaming_quotes, self.client_order_upd):
             if client is not None:
                 try:
