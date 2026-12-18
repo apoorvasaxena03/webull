@@ -149,6 +149,14 @@ class urls :
     def paper_orders(self, paper_account_id, page_size):
         return f'{self.base_paper_url}/paper/1/acc/{paper_account_id}/order?&startTime=1970-0-1&dateType=ORDER&pageSize={page_size}&status='
 
+    def paper_order_list(self):
+        # The paper order history the web app reads (captured 2026-12-17).
+        # paper_orders() above answers {"msg": "Parameters Invalid", "code": "400"}
+        # for every status since Dec 2026. Query parameters: paperId, accountId,
+        # dateType=ORDER, status (ignored by the server), startTime / endTime
+        # (YYYY-MM-DD), action=ALL, lastCreateTime0 (paging cursor), pageSize.
+        return f'{self.base_paperfintech_url}/paper/v1/order/list'
+
     def paper_account(self, paper_account_id):
         return f'{self.base_paperfintech_url}/paper/1/acc/{paper_account_id}'
 

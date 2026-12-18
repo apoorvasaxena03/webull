@@ -1444,10 +1444,44 @@ class paper_webull(webull):
         ''' Open paper trading orders '''
         return self.get_account()['openOrders']
 
-    def get_history_orders(self, status='Cancelled', count=20):
-        headers = self.build_req_headers(include_trade_token=True, include_time=True)
-        response = requests.get(self._urls.paper_orders(self._account_id, count) + str(status), headers=headers, timeout=self.timeout)
-        return response.json()
+    def get_history_orders(self, status='Cancelled', count=20, days=5):
+        '''
+        Paper order history, newest first, from the endpoint the web app uses
+        (the old /paper/1/acc/<id>/order route answers "Parameters Invalid"
+        since Dec 2026). status = Cancelled / Filled / Working / Partially Filled /
+        Pending / Failed / All — the server ignores it, so it is applied here.
+        Each row keeps its legs under `items`; the first leg's `ticker` is lifted
+        to the top level so rows read like the live account's. Raises on an
+        error payload instead of returning it as if it were a list.
+        '''
+        from datetime import date, timedelta
+        headers = self.build_req_headers(include_time=True)
+        today = date.today()
+        params = {
+            'paperId': 1,
+            'accountId': self._account_id,
+            'dateType': 'ORDER',
+            'status': 'all',
+            'startTime': str(today - timedelta(days=days)),
+            'endTime': str(today + timedelta(days=1)),
+            'action': 'ALL',
+            'lastCreateTime0': 0,
+            'pageSize': max(int(count), 1),
+        }
+        response = requests.get(self._urls.paper_order_list(), params=params, headers=headers, timeout=self.timeout)
+        result = response.json()
+        if not isinstance(result, list):
+            raise ValueError(f'paper order history refused: {str(result)[:200]}')
+        want = str(status or 'All').lower()
+        orders = []
+        for order in result:
+            row = dict(order)
+            legs = order.get('items') or [{}]
+            row.setdefault('ticker', (legs[0] or {}).get('ticker') or {})
+            got = str(row.get('status') or row.get('statusCode') or '').lower()
+            if want in ('all', '') or got == want:
+                orders.append(row)
+        return orders
 
     def get_positions(self):
         ''' Current positions in paper trading account. '''
