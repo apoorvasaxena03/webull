@@ -5,10 +5,12 @@ import json
 import os
 import pickle
 import requests
+import threading
 import time
 import uuid
 import urllib.parse
 
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from email_validator import validate_email, EmailNotValidError
 from pandas import DataFrame, to_datetime
@@ -56,7 +58,30 @@ class webull :
         self._did = self._get_did()
         self._region_code = region_code or 6
         self.zone_var = 'dc_core_r001'
+        # One default for every request (15 s), with a PER-THREAD override (`call_timeout`): a background
+        # housekeeping thread or a bulk bar fetch can ask for a short timeout without touching the
+        # timeout an order thread is using at the same moment (webull_Trader, 2026-12-21).
+        self._timeout_local = threading.local()
         self.timeout = 15
+
+    @property
+    def timeout(self):
+        override = getattr(self._timeout_local, 'value', None)
+        return self._timeout_default if override is None else override
+
+    @timeout.setter
+    def timeout(self, value):
+        self._timeout_default = value
+
+    @contextmanager
+    def call_timeout(self, seconds):
+        '''Use `seconds` as the request timeout for every call made on THIS thread inside the block.'''
+        prev = getattr(self._timeout_local, 'value', None)
+        self._timeout_local.value = seconds
+        try:
+            yield
+        finally:
+            self._timeout_local.value = prev
 
     def _get_did(self, path=''):
         '''
