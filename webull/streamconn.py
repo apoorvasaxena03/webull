@@ -120,7 +120,9 @@ class StreamConn :
 
         def on_disconnect(client, userdata, rc, *args):
             with self.oncon_lock:
-                logger.warning("MQTT disconnected (rc=%s)", rc)
+                # rc=0 is the client's own DISCONNECT (StreamManager.stop at the end of the day) — the
+                # caller's disconnect_func decides whether anything is wrong; only an unexpected drop warns.
+                (logger.debug if rc == 0 else logger.warning)("MQTT disconnected (rc=%s)", rc)
                 if self.disconnect_func is not None:
                     self.disconnect_func(rc)
         def on_log(client, userdata, level, buf):
